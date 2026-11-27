@@ -18,7 +18,8 @@ namespace MTSS.Services
         private async Task ValidateSocietyAccessAsync(int societyId)
         {
             var society = await _context.Societies
-                .FirstOrDefaultAsync(s => s.SocietyId == societyId && s.IsActive);
+                .FirstOrDefaultAsync(s =>
+                    s.SocietyId == societyId && s.IsActive);
 
             if (society == null)
                 throw new KeyNotFoundException("Active society not found.");
@@ -71,14 +72,16 @@ namespace MTSS.Services
                 .ToListAsync();
         }
 
-        public async Task<ParcelResponse> GetByIdAsync(int societyId, int parcelId)
+        public async Task<ParcelResponse> GetByIdAsync(
+            int societyId, int parcelId)
         {
             await ValidateSocietyAccessAsync(societyId);
 
             var parcel = await _context.Parcels
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p =>
-                    p.ParcelId == parcelId && p.SocietyId == societyId);
+                    p.ParcelId == parcelId &&
+                    p.SocietyId == societyId);
 
             if (parcel == null)
                 throw new KeyNotFoundException("Parcel not found.");
@@ -92,10 +95,10 @@ namespace MTSS.Services
             await ValidateSocietyAccessAsync(societyId);
 
             var flat = await _context.Flats
-    .FirstOrDefaultAsync(f =>
-        f.FlatId == request.FlatId
-        && f.SocietyId == societyId
-        && f.IsActive);
+                .FirstOrDefaultAsync(f =>
+                    f.FlatId == request.FlatId
+                    && f.SocietyId == societyId
+                    && f.IsActive);
 
             if (flat == null)
                 throw new ArgumentException(
@@ -121,10 +124,6 @@ namespace MTSS.Services
                 throw new ArgumentException(
                     "Active wing not found for this flat.");
 
-            if (flat == null)
-                throw new ArgumentException(
-                    "Active flat, floor, and wing not found in this society.");
-
             var resident = await _context.ResidentProfiles
                 .FirstOrDefaultAsync(r =>
                     r.ResidentProfileId == request.ResidentProfileId
@@ -145,7 +144,7 @@ namespace MTSS.Services
                 TrackingNumber = request.TrackingNumber.Trim(),
                 ReceivedAt = DateTime.UtcNow,
                 CollectedAt = null,
-                Status = "Received"
+                Status = resident.IsHome ? "Received" : "Stored"
             };
 
             _context.Parcels.Add(parcel);
@@ -154,25 +153,54 @@ namespace MTSS.Services
             return MapResponse(parcel);
         }
 
-        public async Task<ParcelResponse> UpdateStatusAsync(
-            int societyId, int parcelId, UpdateParcelStatusRequest request)
+        public async Task<List<ParcelResponse>> GetResidentParcelsAsync(
+            int societyId, int residentProfileId)
+        {
+            await ValidateSocietyAccessAsync(societyId);
+
+            return await _context.Parcels
+                .AsNoTracking()
+                .Where(p =>
+                    p.SocietyId == societyId &&
+                    p.ResidentProfileId == residentProfileId)
+                .OrderByDescending(p => p.ReceivedAt)
+                .Select(p => new ParcelResponse
+                {
+                    ParcelId = p.ParcelId,
+                    SocietyId = p.SocietyId,
+                    FlatId = p.FlatId,
+                    ResidentProfileId = p.ResidentProfileId,
+                    CourierName = p.CourierName,
+                    TrackingNumber = p.TrackingNumber,
+                    ReceivedAt = p.ReceivedAt,
+                    CollectedAt = p.CollectedAt,
+                    Status = p.Status
+                })
+                .ToListAsync();
+        }
+
+        public async Task<ParcelResponse> ConfirmResidentCollectionAsync(
+            int societyId, int residentProfileId, int parcelId)
         {
             await ValidateSocietyAccessAsync(societyId);
 
             var parcel = await _context.Parcels
                 .FirstOrDefaultAsync(p =>
-                    p.ParcelId == parcelId && p.SocietyId == societyId);
+                    p.ParcelId == parcelId &&
+                    p.SocietyId == societyId &&
+                    p.ResidentProfileId == residentProfileId);
 
             if (parcel == null)
-                throw new KeyNotFoundException("Parcel not found.");
+                throw new KeyNotFoundException(
+                    "Parcel not found for this resident.");
 
             if (parcel.Status == "Collected")
                 throw new InvalidOperationException(
-                    "Collected parcels cannot change status.");
+                    "This parcel has already been collected.");
 
-            if (request.Status != "Collected")
+            if (parcel.Status != "Received" && parcel.Status != "Stored")
                 throw new InvalidOperationException(
-                    "A parcel can only transition from Received to Collected.");
+                    "This parcel cannot be marked as collected.");
 
             parcel.Status = "Collected";
             parcel.CollectedAt = DateTime.UtcNow;

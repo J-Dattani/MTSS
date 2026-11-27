@@ -94,7 +94,8 @@ namespace MTSS.Controllers
         }
 
         [HttpPost]
-        public async Task<IActionResult> Create([FromBody] CreateParcelRequest request)
+        public async Task<IActionResult> Create(
+            [FromBody] CreateParcelRequest request)
         {
             try
             {
@@ -123,37 +124,6 @@ namespace MTSS.Controllers
             catch (ArgumentException ex)
             {
                 return BadRequest(new { success = false, message = ex.Message });
-            }
-        }
-
-        [HttpPatch("{id:int}/status")]
-        public async Task<IActionResult> UpdateStatus(
-            int id, [FromBody] UpdateParcelStatusRequest request)
-        {
-            try
-            {
-                var societyId = await GetSocietyIdAsync();
-                var parcel = await _parcelService.UpdateStatusAsync(
-                    societyId, id, request);
-
-                return Ok(new
-                {
-                    success = true,
-                    message = "Parcel status updated successfully.",
-                    data = parcel
-                });
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                return StatusCode(403, new { success = false, message = ex.Message });
-            }
-            catch (KeyNotFoundException ex)
-            {
-                return NotFound(new { success = false, message = ex.Message });
-            }
-            catch (InvalidOperationException ex)
-            {
-                return Conflict(new { success = false, message = ex.Message });
             }
         }
     }

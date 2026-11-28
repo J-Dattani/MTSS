@@ -85,6 +85,65 @@ namespace MTSS.Controllers
             }
         }
 
+        // GET: api/resident/parcels/availability
+        [HttpGet("availability")]
+        public async Task<IActionResult> GetAvailability()
+        {
+            var resident = await GetCurrentResidentAsync();
+
+            if (resident == null)
+            {
+                return Unauthorized(new
+                {
+                    success = false,
+                    message = "No active resident profile is linked to this account."
+                });
+            }
+
+            return Ok(new
+            {
+                success = true,
+                message = "Resident availability retrieved successfully.",
+                data = new
+                {
+                    isHome = resident.IsHome
+                }
+            });
+        }
+
+        // PATCH: api/resident/parcels/availability
+        [HttpPatch("availability")]
+        public async Task<IActionResult> UpdateAvailability(
+            [FromBody] UpdateAvailabilityRequest request)
+        {
+            var resident = await GetCurrentResidentAsync();
+
+            if (resident == null)
+            {
+                return Unauthorized(new
+                {
+                    success = false,
+                    message = "No active resident profile is linked to this account."
+                });
+            }
+
+            resident.IsHome = request.IsHome;
+
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                success = true,
+                message = resident.IsHome
+                    ? "Your status is now Home."
+                    : "Your status is now Away.",
+                data = new
+                {
+                    isHome = resident.IsHome
+                }
+            });
+        }
+
         // PATCH: api/resident/parcels/{id}/collect
         [HttpPatch("{id:int}/collect")]
         public async Task<IActionResult> ConfirmCollection(int id)
@@ -131,5 +190,10 @@ namespace MTSS.Controllers
                 });
             }
         }
+    }
+
+    public class UpdateAvailabilityRequest
+    {
+        public bool IsHome { get; set; }
     }
 }

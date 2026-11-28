@@ -30,7 +30,6 @@ namespace MTSS.Services
                     "Amenity PIN hashing key must contain at least 32 bytes.");
         }
 
-        // Validate society and subscription feature
         private async Task ValidateSocietyAccessAsync(int societyId)
         {
             var societyExists = await _context.Societies.AnyAsync(s =>
@@ -64,7 +63,6 @@ namespace MTSS.Services
                     "Amenity PIN management is not enabled for this subscription plan.");
         }
 
-        // Validate authenticated resident and retrieve profile
         private async Task<ResidentProfile> GetActiveResidentAsync(
             string applicationUserId)
         {
@@ -110,7 +108,6 @@ namespace MTSS.Services
             return resident;
         }
 
-        // Generate secure six-digit PIN
         public async Task<AmenityPinResponse> GenerateAsync(
             string applicationUserId,
             GenerateAmenityPinRequest request)
@@ -163,7 +160,6 @@ namespace MTSS.Services
             };
         }
 
-        // Resident: Get own PIN records
         public async Task<List<AmenityPinResponse>> GetResidentPinsAsync(
             string applicationUserId)
         {
@@ -192,7 +188,6 @@ namespace MTSS.Services
             ).ToListAsync();
         }
 
-        // Resident: Get own PIN by ID
         public async Task<AmenityPinResponse> GetResidentPinByIdAsync(
             string applicationUserId,
             int pinId)
@@ -227,7 +222,6 @@ namespace MTSS.Services
             return result;
         }
 
-        // Resident: Revoke unused PIN
         public async Task<AmenityPinResponse> RevokeAsync(
             string applicationUserId,
             int pinId)
@@ -258,7 +252,6 @@ namespace MTSS.Services
             return MapResponse(pin, amenity?.Name ?? string.Empty);
         }
 
-        // SocietyAdmin: Get all PIN records in own society
         public async Task<List<AmenityPinResponse>> GetAllAsync(
             int societyId)
         {
@@ -284,7 +277,6 @@ namespace MTSS.Services
             ).ToListAsync();
         }
 
-        // SocietyAdmin: Get all amenity access logs in own society
         public async Task<List<AmenityAccessLogResponse>> GetAccessLogsAsync(
             int societyId)
         {
@@ -310,7 +302,6 @@ namespace MTSS.Services
             ).ToListAsync();
         }
 
-        // SocietyAdmin: Validate PIN at amenity entrance
         public async Task<AmenityPinValidationResponse> ValidatePinAsync(
             int societyId,
             ValidateAmenityPinRequest request)
@@ -328,15 +319,17 @@ namespace MTSS.Services
 
             var attemptedAt = DateTime.UtcNow;
             var submittedHash = HashPin(request.Pin);
+            var submittedBytes = Convert.FromBase64String(submittedHash);
 
-            // Retrieve candidate records and compare hashes in constant time.
+            await using var transaction =
+                await _context.Database.BeginTransactionAsync();
+
             var candidates = await _context.AmenityAccessPins
+                .AsNoTracking()
                 .Where(p =>
                     p.SocietyId == societyId &&
                     p.AmenityId == request.AmenityId)
                 .ToListAsync();
-
-            var submittedBytes = Convert.FromBase64String(submittedHash);
 
             var matchingPin = candidates.FirstOrDefault(p =>
             {
@@ -347,10 +340,10 @@ namespace MTSS.Services
                         storedBytes, submittedBytes);
             });
 
-            // An unmatched PIN cannot be associated with the required
-            // resident/flat foreign keys in the existing access-log model.
             if (matchingPin == null)
             {
+                await transaction.CommitAsync();
+
                 return new AmenityPinValidationResponse
                 {
                     IsSuccessful = false,
@@ -368,11 +361,19 @@ namespace MTSS.Services
                 failureReason = "PIN has already been used.";
             else if (matchingPin.ExpiresAt <= attemptedAt)
             {
-                matchingPin.Status = "Expired";
+                await _context.AmenityAccessPins
+                    .Where(p =>
+                        p.AmenityAccessPinId == matchingPin.AmenityAccessPinId &&
+                        p.Status == "Active" &&
+                        p.UsedAt == null)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(p => p.Status, "Expired"));
+
                 failureReason = "PIN has expired.";
             }
 
-            // Amenity operating hours are interpreted using server local time.
+            // Existing behaviour: opening hours use server local time.
+            // Time-zone configuration will be addressed separately.
             var localTime = DateTime.Now.TimeOfDay;
 
             if (failureReason == null)
@@ -388,7 +389,6 @@ namespace MTSS.Services
                     failureReason = "Amenity is currently closed.";
             }
 
-            // Recheck resident, flat and amenity availability.
             if (failureReason == null)
             {
                 var residentIsActive = await _context.ResidentProfiles
@@ -411,13 +411,55 @@ namespace MTSS.Services
                                     w.IsActive))));
 
                 if (!residentIsActive)
-                    failureReason = "Resident or flat is inactive or unavailable.";
+                    failureReason =
+                        "Resident or flat is inactive or unavailable.";
             }
 
             if (failureReason == null)
             {
-                matchingPin.Status = "Used";
-                matchingPin.UsedAt = attemptedAt;
+                // Atomic conditional update: only one concurrent request
+                // can consume this active, unused and unexpired PIN.
+                var affectedRows = await _context.AmenityAccessPins
+                    .Where(p =>
+                        p.AmenityAccessPinId == matchingPin.AmenityAccessPinId &&
+                        p.SocietyId == societyId &&
+                        p.AmenityId == amenity.AmenityId &&
+                        p.Status == "Active" &&
+                        p.UsedAt == null &&
+                        p.ExpiresAt > attemptedAt)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(p => p.Status, "Used")
+                        .SetProperty(p => p.UsedAt, attemptedAt));
+
+                if (affectedRows == 0)
+                {
+                    var currentPin = await _context.AmenityAccessPins
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p =>
+                            p.AmenityAccessPinId ==
+                            matchingPin.AmenityAccessPinId);
+
+                    if (currentPin == null)
+                        failureReason = "PIN is no longer available.";
+                    else if (currentPin.ExpiresAt <= attemptedAt)
+                    {
+                        failureReason = "PIN has expired.";
+
+                        await _context.AmenityAccessPins
+                            .Where(p =>
+                                p.AmenityAccessPinId ==
+                                matchingPin.AmenityAccessPinId &&
+                                p.Status == "Active" &&
+                                p.UsedAt == null)
+                            .ExecuteUpdateAsync(setters => setters
+                                .SetProperty(p => p.Status, "Expired"));
+                    }
+                    else if (currentPin.UsedAt != null ||
+                             currentPin.Status == "Used")
+                        failureReason = "PIN has already been used.";
+                    else
+                        failureReason = "PIN is no longer active.";
+                }
             }
 
             var accessLog = new AmenityAccessLog
@@ -434,17 +476,18 @@ namespace MTSS.Services
             _context.AmenityAccessLogs.Add(accessLog);
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return new AmenityPinValidationResponse
             {
                 IsSuccessful = failureReason == null,
-                Message = failureReason ?? "PIN validated successfully. Entry allowed.",
+                Message = failureReason ??
+                    "PIN validated successfully. Entry allowed.",
                 AmenityAccessLogId = accessLog.AmenityAccessLogId,
                 AttemptedAt = attemptedAt
             };
         }
 
-        // Hash PIN using server-side HMAC key
         private string HashPin(string pin)
         {
             var key = Convert.FromBase64String(_hashKey);

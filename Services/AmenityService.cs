@@ -47,6 +47,54 @@ namespace MTSS.Services
             return subscription.SubscriptionPlan;
         }
 
+        // RESIDENT: Get active amenities belonging to their own society.
+        public async Task<List<AmenityResponse>> GetActiveForResidentAsync(
+            string applicationUserId)
+        {
+            var user = await _context.Users
+                .FirstOrDefaultAsync(u => u.Id == applicationUserId);
+
+            if (user == null || !user.IsActive || !user.SocietyId.HasValue)
+                throw new UnauthorizedAccessException(
+                    "Resident account is inactive or invalid.");
+
+            var resident = await _context.ResidentProfiles
+                .FirstOrDefaultAsync(r =>
+                    r.ApplicationUserId == user.Id &&
+                    r.SocietyId == user.SocietyId.Value &&
+                    r.IsActive);
+
+            if (resident == null)
+                throw new UnauthorizedAccessException(
+                    "No active resident profile is linked to this account.");
+
+            var plan = await ValidateSocietyAccessAsync(
+                user.SocietyId.Value);
+
+            if (!plan.AmenityPinEnabled)
+                throw new InvalidOperationException(
+                    "Amenity PIN access is not enabled for this subscription plan.");
+
+            return await _context.Amenities
+                .AsNoTracking()
+                .Where(a =>
+                    a.SocietyId == user.SocietyId.Value &&
+                    a.IsActive)
+                .OrderBy(a => a.Name)
+                .Select(a => new AmenityResponse
+                {
+                    AmenityId = a.AmenityId,
+                    SocietyId = a.SocietyId,
+                    Name = a.Name,
+                    Description = a.Description,
+                    OpeningTime = a.OpeningTime,
+                    ClosingTime = a.ClosingTime,
+                    IsActive = a.IsActive,
+                    CreatedAt = a.CreatedAt
+                })
+                .ToListAsync();
+        }
+
         public async Task<List<AmenityResponse>> GetAllAsync(int societyId)
         {
             await ValidateSocietyAccessAsync(societyId);
